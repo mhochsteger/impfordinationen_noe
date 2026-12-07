@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impfpraxis NÖ - Karte</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, sans-serif; }
+  body { display: flex; }
+  #side { width: 340px; display: flex; flex-direction: column; border-right: 1px solid #ccc; }
+  #filters { padding: 10px 12px; border-bottom: 1px solid #ddd; }
+  #filters h1 { font-size: 17px; margin: 0 0 8px; }
+  #filters fieldset { border: 0; padding: 0; margin: 0 0 8px; }
+  #filters legend { font-weight: 600; padding: 0; margin-bottom: 2px; }
+  #filters label { display: block; }
+  #days label { display: inline-block; margin-right: 8px; }
+  #count { font-weight: 600; }
+  #filters hr { border: 0; border-top: 1px solid #ddd; margin: 8px 0; }
+  #list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #list li { padding: 6px 12px; border-bottom: 1px solid #eee; cursor: pointer; }
+  #list li:hover { background: #f2f6fb; }
+  #list small { color: #666; }
+  #map { flex: 1; }
+  footer { padding: 6px 12px; font-size: 12px; color: #666; border-top: 1px solid #ddd; }
+  .popup h3 { margin: 0 0 4px; font-size: 15px; }
+  .popup table { border-collapse: collapse; margin-top: 4px; }
+  .popup td { padding: 0 8px 0 0; vertical-align: top; }
+  .tag { display: inline-block; background: #e6eef8; border-radius: 3px; padding: 0 4px; margin: 1px 2px 1px 0; font-size: 12px; }
+  @media (max-width: 700px) {
+    body { flex-direction: column-reverse; }
+    #side { width: auto; height: 50%; border-right: 0; border-top: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body>
+<div id="side">
+  <div id="filters">
+    <h1>Impfpraxis NÖ</h1>
+    <fieldset id="vacc"><legend>Impfung</legend></fieldset>
+    <fieldset id="typ"><legend>Ordination</legend>
+      <label><input type="checkbox" id="oegk" checked> ÖGK-Kassenvertrag</label>
+      <label><input type="checkbox" id="fremd" checked> auch für Fremdpatienten</label>
+    </fieldset>
+    <fieldset id="days"><legend>Geöffnet am</legend></fieldset>
+    <div><small>Shift-Klick wählt nur diesen Eintrag aus.</small></div>
+    <hr>
+    <div id="count"></div>
+  </div>
+  <ul id="list"></ul>
+  <footer id="foot"></footer>
+</div>
+<div id="map"></div>
+<script>
+const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+const map = L.map("map", {zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 150}).fitBounds([[47.42, 14.45], [49.02, 17.07]]);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+function pdfLink(u, i) {
+  const m = decodeURIComponent(u).match(/NÖ_(.+?)_mit/);
+  return `<a href="${esc(u)}" target="_blank">${esc(m ? m[1].replace(/_/g, " / ") : "Liste " + (i + 1))}</a>`;
+}
+
+function openDays(e) {
+  return new Set(e.hours.flatMap(h => Object.keys(h.days)));
+}
+
+function popup(e, vacc) {
+  const team = e.team.map(t => `<a href="${esc(t.link)}" target="_blank">${esc(t.name)}</a>`).join(", ");
+  const hours = e.hours.map(h => {
+    const rows = DAYS.filter(d => h.days[d]).map(d => `<tr><td>${d}</td><td>${h.days[d].map(esc).join("<br>")}</td></tr>`).join("");
+    return `<div><b>${esc(h.fach)}</b>${h.note ? "<br>" + esc(h.note) : ""}<table>${rows}</table></div>`;
+  }).join("");
+  const link = e.link || (e.team[0] && e.team[0].link);
+  return `<div class="popup"><h3>${esc(e.name)}</h3>
+    ${team ? `<div>${team}</div>` : ""}
+    <div>${esc(e.fach)}</div>
+    <div>${e.addr.map(esc).join(", ") || esc(e.ort)}</div>
+    ${e.phone ? `<div>Tel: <a href="tel:${esc(e.phone.replace(/\s/g, ""))}">${esc(e.phone)}</a></div>` : ""}
+    ${e.web ? `<div><a href="${esc(e.web)}" target="_blank">${esc(e.web.replace(/^https?:\/\//, ""))}</a></div>` : ""}
+    <div>${e.v.map(i => `<span class="tag" title="${esc(vacc[i].full)}">${esc(vacc[i].short)}</span>`).join("")}</div>
+    <div>ÖGK: ${e.oegk ? "ja" : "nein"}, Fremdpatienten: ${e.fremd ? "ja" : "nein"}</div>
+    ${hours}
+    ${link ? `<div><a href="${esc(link)}" target="_blank">Detailinfos</a></div>` : ""}</div>`;
+}
+
+fetch("data.json").then(r => r.json()).then(data => {
+  const vacc = data.vaccines;
+  const vbox = document.getElementById("vacc");
+  vacc.forEach((v, i) => vbox.insertAdjacentHTML("beforeend",
+    `<label title="${esc(v.full)}"><input type="checkbox" data-v="${i}"${/covid/i.test(v.short) ? " checked" : ""}> ${esc(v.short)}</label>`));
+  const used = new Set(data.entries.flatMap(e => [...openDays(e)]));
+  const days = DAYS.filter(d => DAYS.indexOf(d) < 5 || used.has(d));
+  const dbox = document.getElementById("days");
+  days.forEach(d => dbox.insertAdjacentHTML("beforeend", `<label><input type="checkbox" data-d="${d}" checked> ${d}</label>`));
+  document.getElementById("foot").innerHTML =
+    `<b>Hinweis:</b> Die Daten wurden automatisch aus den Listen der Ärztekammer NÖ verarbeitet und nicht verifiziert.
+    Bitte vor dem Besuch auf der <a href="${esc(data.source)}" target="_blank">Seite der Ärztekammer NÖ (Impfpraxis NÖ)</a>
+    bzw. in den Original-PDFs (${data.pdfs.map(pdfLink).join(", ")})
+    und telefonisch bei der Ordination kontrollieren. Stand: ${esc(data.updated)}`;
+
+  for (const e of data.entries) {
+    e.days = openDays(e);
+    if (e.lat != null) e.marker = L.circleMarker([e.lat, e.lon], {radius: 7, weight: 1, color: "#1a4f8b", fillColor: "#3b82d6", fillOpacity: 0.8})
+      .bindPopup(() => popup(e, vacc), {maxWidth: 320, autoPan: false});
+  }
+
+  let hits = [];
+  function update() {
+    const vs = [...vbox.querySelectorAll("input:checked")].map(x => +x.dataset.v);
+    const ds = [...dbox.querySelectorAll("input:checked")].map(x => x.dataset.d);
+    const oegk = document.getElementById("oegk").checked, fremd = document.getElementById("fremd").checked;
+    hits = data.entries.filter(e =>
+      vs.some(v => e.v.includes(v)) && ((oegk && e.oegk) || (fremd && e.fremd)) &&
+      (ds.length === days.length || ds.some(d => e.days.has(d))));
+    hits.sort((a, b) => a.ort.localeCompare(b.ort, "de") || a.name.localeCompare(b.name, "de"));
+    layer.clearLayers();
+    hits.forEach(e => e.marker && layer.addLayer(e.marker));
+    renderList();
+  }
+
+  function renderList() {
+    const bounds = map.getBounds();
+    const visible = hits.filter(e => e.marker && bounds.contains(e.marker.getLatLng()));
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    for (const e of visible) {
+      const li = document.createElement("li");
+      li.innerHTML = `${esc(e.name)}<br><small>${esc(e.ort)} (${esc(e.bezirk)})</small>`;
+      li.onclick = () => e.marker.openPopup();
+      list.appendChild(li);
+    }
+    const nocoord = hits.filter(e => !e.marker).length;
+    document.getElementById("count").textContent = `${visible.length} von ${hits.length} Ordinationen im Kartenausschnitt` +
+      (nocoord ? ` (${nocoord} ohne Koordinaten)` : "");
+  }
+  map.on("moveend", renderList);
+  document.getElementById("filters").addEventListener("click", ev => {
+    if (ev.target.type !== "checkbox" || !ev.shiftKey) return;
+    ev.target.closest("fieldset").querySelectorAll("input").forEach(x => x.checked = x === ev.target);
+  });
+  document.getElementById("filters").addEventListener("change", update);
+  update();
+});
+</script>
+</body>
+</html>
